@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from ctypes import wintypes as wt
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -729,7 +730,9 @@ def _norm(s: str | None) -> str:
     s = (s or "").replace("&", "").replace("…", "...").strip()
     s = re.sub(r"\s+", " ", s)
     s = re.sub(r"\s*\.\.\.$", "", s)
-    return s.casefold()
+    # o mesmo nome pode vir com ou sem acento, conforme o idioma do sistema
+    s = unicodedata.normalize("NFKD", s.casefold())
+    return "".join(c for c in s if not unicodedata.combining(c))
 
 
 def _casa(nome: str, alvo: str | re.Pattern, prefixo: bool = False) -> bool:
@@ -1040,7 +1043,7 @@ def itens_proibidos() -> list[dict]:
 
 
 def item_proibido(nome: str | None) -> dict | None:
-    """O item da lista que casa com `nome` (igual, ou `nome` começando pelo rótulo; sem caixa, & e ...)."""
+    """O item da lista que casa com `nome` (igual, ou `nome` começando pelo rótulo; sem caixa, acento, & e ...)."""
     n = _norm(nome)
     if not n:
         return None

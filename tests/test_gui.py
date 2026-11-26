@@ -101,6 +101,31 @@ def test_settings_xml_escapa_e_mescla():
         "caminho": r'C:\a "b" & <c>', "n": "4", "novo": "x"}
 
 
+def test_nome_casa_com_e_sem_acento():
+    assert gui._norm("Ação") == "acao"
+    assert gui._casa("Configurações", "Configuracoes")
+    assert gui._casa("Configuracoes", "CONFIGURAÇÕES")
+    assert not gui._casa("Configurações", "Configuracao")
+
+
+def test_sem_acento_continua_tirando_atalho_e_reticencias():
+    assert gui._casa("&Configurações...", "configuracoes")
+    assert gui._casa("Ação…", "Acao")
+    assert gui._norm("  &Opções   da ação …") == "opcoes da acao"
+
+
+def test_prefixo_casa_sem_acento():
+    assert gui._casa("Configurações do projeto", "configuracoes", prefixo=True)
+    assert not gui._casa("Configurações do projeto", "configuracoes")
+    assert not gui._casa("Ação", "Acao rapida", prefixo=True)
+
+
+def test_regex_ve_o_nome_como_veio():
+    assert gui._casa("Configurações", "Configuracoes")  # texto: o acento nao conta
+    assert not gui._casa("Configurações", re.compile(r"^Configuracoes$"))  # regex: o nome cru
+    assert gui._casa("&Configurações...", re.compile(r"^&Configurações\.\.\.$"))
+
+
 def test_app_ja_aberta_nao_toca_no_ambiente(ambiente, tmp_path, monkeypatch):
     antes = sandbox.manifesto(ambiente)
     monkeypatch.setattr(gui, "app_aberta", lambda exe: True)
@@ -623,6 +648,25 @@ def test_item_proibido_nunca_e_acionado_de_dia(tmp_path, monkeypatch):
         s._item("Abrir")
     monkeypatch.setattr(gui, "entrada_real", lambda: True)  # à noite, com entrada real, pode
     assert s._item("Abrir a pasta de coisas").nome == "Abrir a pasta de coisas"
+
+
+def test_item_proibido_casa_com_e_sem_acento(tmp_path, monkeypatch):
+    monkeypatch.delenv(gui.VARIAVEL_ENTRADA_REAL, raising=False)
+    monkeypatch.setattr(gui, "desktop_oculto", lambda: True)
+    monkeypatch.setattr(gui, "itens_proibidos", lambda: [{"rotulo": "Abrir as anotacoes", "motivo": "Explorer"}])
+    assert gui.item_proibido("&Abrir as anotações...") is not None
+    s, _ = _sessao_falsa(tmp_path, monkeypatch, "JUCE_1")
+
+    class Info:
+        def __init__(self, nome):
+            self.name, self.handle, self.parent = nome, 0x7FFF0001, None
+
+    monkeypatch.setattr(s, "_itens_abertos", lambda: [Info("Abrir as anotações"), Info("Abrir ação")])
+    with pytest.raises(gui.ItemProibido):  # o item achado sem acento continua barrado
+        s._item("Abrir as anotacoes")
+    assert s._item("Abrir acao").nome == "Abrir ação"
+    monkeypatch.setattr(gui, "itens_proibidos", lambda: [{"rotulo": "Abrir as anotações", "motivo": "Explorer"}])
+    assert gui.item_proibido("Abrir as anotacoes") is not None
 
 
 def test_salvar_por_cima_sem_som(tmp_path, monkeypatch):
