@@ -77,9 +77,9 @@ class _Trava:
             return None
 
     def adquirir(self, espera: float, cancelar: Callable[[], bool] = lambda: False,
-                 ao_esperar: Callable[[], None] | None = None) -> Posse | None:
-        """Posse da trava, esperando até `espera` s (tentativa a cada PASSO s; avisa uma vez no stderr e
-        chama `ao_esperar`). None se o tempo acabou ou se `cancelar()` ficou verdadeiro."""
+                 ao_esperar: Callable[[], None] | None = None, aviso: str = AVISO) -> Posse | None:
+        """Posse da trava, esperando até `espera` s (tentativa a cada PASSO s; avisa uma vez no stderr com
+        `aviso` e chama `ao_esperar`). None se o tempo acabou ou se `cancelar()` ficou verdadeiro."""
         eu = threading.get_ident()
         limite = time.monotonic() + espera
         avisou = False
@@ -99,7 +99,7 @@ class _Trava:
             if not avisou:
                 avisou = True
                 try:
-                    print(AVISO, file=sys.stderr, flush=True)
+                    print(aviso, file=sys.stderr, flush=True)
                 except (OSError, ValueError):
                     pass
                 if ao_esperar is not None:
@@ -144,8 +144,9 @@ def trava(caminho: Path | None = None) -> _Trava:
 
 
 def adquirir(espera: float, cancelar: Callable[[], bool] = lambda: False,
-             ao_esperar: Callable[[], None] | None = None, caminho: Path | None = None) -> Posse | None:
-    return trava(caminho).adquirir(espera, cancelar, ao_esperar)
+             ao_esperar: Callable[[], None] | None = None, caminho: Path | None = None,
+             aviso: str = AVISO) -> Posse | None:
+    return trava(caminho).adquirir(espera, cancelar, ao_esperar, aviso)
 
 
 def segurar(espera: float, oque: str = "mexer no %APPDATA%\\MAW") -> Posse:

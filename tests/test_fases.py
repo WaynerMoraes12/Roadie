@@ -118,6 +118,16 @@ def test_achado_de_build_sem_erros_reconheciveis_ainda_e_valido():
     assert achados.validar(a) == []
     assert "l.log" in a["obtido"]
 
+def test_achado_de_build_sem_memoria_depois_da_retentativa_leva_a_hipotese():
+    heap = {"config": "Release", "erros": ["a.cpp(148): fatal error C1002: sem heap no passo 2"], "log": "l.log",
+            "retentativa": {"ok": False, "compiladores_antes": 8}}
+    a = fases.achado_de_build(ALVO, heap)
+    assert achados.validar(a) == [] and a["causa_provavel"]["texto"].startswith("Hipótese: a máquina ficou sem memória")
+    # sem retentativa, ou com um erro de código junto, não há hipótese de memória
+    assert fases.achado_de_build(ALVO, {**heap, "retentativa": None})["causa_provavel"] is None
+    misto = {**heap, "erros": heap["erros"] + ["c.cpp(1): error C2065: x"]}
+    assert fases.achado_de_build(ALVO, misto)["causa_provavel"] is None
+
 def test_achados_da_suite_isola_detalhe_por_bloco_e_anexa_evidencia():
     r = {"blocos": [{"nome": "Bloco A", "sub": "x", "ok": 1, "falhas": 0},
                     {"nome": "Bloco B", "sub": "y", "ok": 1, "falhas": 1},

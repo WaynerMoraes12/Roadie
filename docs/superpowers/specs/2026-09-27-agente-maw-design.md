@@ -124,8 +124,9 @@ repositório público.
                DPI/resolução? Avisa que a fase de GUI assume mouse e teclado.
                Cada pré-requisito que faltar vira limitação declarada; nunca é pulado em silêncio.
 1. Preparar    atualiza work/espelho, descobre alvos (main + branches não mescladas),
-               cria worktrees, registra a prova "antes" (seção 3), faz backup do %APPDATA%\MAW
-2. Compilar    dois builds por alvo, em paralelo quando a máquina permite:
+               cria worktrees, remove as de quem deixou de ser alvo (com o build dentro),
+               registra a prova "antes" (seção 3), faz backup do %APPDATA%\MAW
+2. Compilar    dois builds por alvo, um de cada vez (ver "Compilação e memória"):
                Release (E2E e benchmark) e Debug já com as sondas (suíte + sondas)
                build quebrado = achado crítico; o alvo segue só com revisão de código
 3. Catalogar   o catalogador compara cada alvo com o catálogo: funcionalidade nova
@@ -151,6 +152,31 @@ mouse só.
 - cada branch do GitHub que não é ancestral do `origin/main`;
 - o HEAD de cada clone local que não está mesclado (o mais novo vence quando
   local e GitHub têm a mesma branch; os dois entram quando divergem).
+
+Uma branch (do GitHub ou de clone local) cujos commits o `origin/main` já tem
+não é alvo, e isso vira aviso em `alvos.json`. Um commit conta como já no main
+quando: o `git cherry` acha o mesmo patch; o main tem o mesmo commit levado
+por cherry-pick com o conflito resolvido (mesmo autor, data de autoria, título
+e arquivos, que o cherry-pick conserva); ou o main tem um commit que muda os
+mesmos arquivos com as mesmas linhas, comparadas sem contexto, espaços,
+acentos e maiúsculas (o patch refeito à mão). Commits de merge não contam. Se a
+comparação falha, a branch segue como alvo. A worktree de quem deixou de ser
+alvo (mesclada, apagada ou já inteira no main) sai de `work/alvos` no
+`preparar`, com o build dentro.
+
+**Compilação e memória:** um build do agente por vez (trava em arquivo entre
+processos), sempre com as ferramentas de 64 bits do MSVC
+(`PreferredToolArchitecture=x64`): o vinculador de 32 bits esgota os 4 GB de
+endereço na geração de código do Release (/LTCG) e sai com C1002 mesmo com
+memória sobrando. O Release espera os `cl.exe`/`link.exe` de outros builds da
+máquina terminarem (até 30 min; depois vai com um compilador só). Um projeto
+por vez (`/m:1`), e o número de compiladores (`CL_MPCount`) é a memória física
+livre menos 4 GB de reserva, dividida por 2 GB no Release e 1,5 GB no Debug,
+entre 1 e o número de núcleos; com menos de 4, o prazo do build dobra. Heap esgotado (C1002, C1060) refaz o build uma
+vez com um compilador só; o log da primeira tentativa fica
+(`build-<alvo>-<config>-sem-memoria.log`), e a retentativa vai para o JSON do
+build e para o log da noite. Se falhar de novo, o achado de build leva a
+hipótese de falta de memória.
 
 **Mesma árvore, mesma execução:** dois alvos com a mesma árvore nos caminhos
 de código (por exemplo, uma branch que só muda documentação) compartilham a
@@ -200,7 +226,7 @@ Agente MAW/
 ├─ maw_agent/
 │  ├─ __main__.py             CLI das fases
 │  ├─ alvos.py                espelho, descoberta de branches, worktrees, prova antes/depois
-│  ├─ build.py                localiza o MSBuild (vswhere), compila Release/Debug, coleta warnings
+│  ├─ build.py                localiza o MSBuild (vswhere), compila Release/Debug na memória livre, coleta warnings
 │  ├─ suite.py                roda --run-tests/--benchmark esperando o processo e lê os relatórios
 │  ├─ sondas.py               injeta as sondas numa cópia do projeto de build do alvo e compila
 │  ├─ app.py                  driver da GUI: UI Automation, teclado, mouse, geometria, DPI

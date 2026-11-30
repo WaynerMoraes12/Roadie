@@ -26,7 +26,20 @@ iniciar → pré-voo → preparar → catalogar → compilar → revisão de có
   com o motivo.
 - **Alvos.** `origin/main`, as branches do GitHub ainda não mescladas e os
   commits de clones locais que ainda não foram enviados. Dois alvos com a
-  mesma árvore de código compartilham a execução.
+  mesma árvore de código compartilham a execução. Uma branch cujos commits
+  o `origin/main` já tem por cherry-pick não é alvo: o `git cherry` acha o
+  mesmo patch; o cherry-pick com conflito resolvido é reconhecido pelo mesmo
+  autor, data de autoria, título e arquivos; e o patch refeito à mão, pelas
+  mesmas linhas alteradas, comparadas sem espaços, acentos e maiúsculas. Ela
+  aparece como aviso, e a worktree de quem deixou de ser alvo sai de
+  `work/alvos` com o build dentro.
+- **Compilação que cabe na memória.** Um build por vez, com as ferramentas
+  de 64 bits do MSVC (o vinculador de 32 bits esgota o heap na geração de
+  código do Release). O Release espera os `cl.exe`/`link.exe` de outros
+  builds da máquina terminarem. O número de compiladores em paralelo
+  (`CL_MPCount`) sai da memória física livre. Um erro de heap esgotado
+  (C1002, C1060) refaz o build uma vez com um compilador só, e a
+  retentativa fica no JSON do build e no log da noite.
 - **Evidência ou não é achado.** Todo achado tem passos, esperado × obtido,
   evidência, causa provável (marcada como hipótese) e critério de aceite
   verificável. Um subagente advogado-do-diabo tenta derrubar cada um antes do

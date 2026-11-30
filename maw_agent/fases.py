@@ -73,13 +73,17 @@ def achado_de_build(alvo: dict, r: dict) -> dict:
     cfg = r["config"]
     obtido = ("; ".join(r["erros"][:5]) if r["erros"] else
               f"o build falhou sem mensagem de erro reconhecível; ver o log {Path(r['log']).name}")
+    causa = None
+    if r.get("retentativa") and r["erros"] and all(build.erro_sem_memoria([x]) for x in r["erros"]):
+        causa = {"texto": "Hipótese: a máquina ficou sem memória para compilar (heap do compilador esgotado), "
+                          "mesmo com o build refeito com um compilador só; pode não ser defeito do código"}
     return {"titulo": f"Build {cfg} de {alvo['nome']} não compila", "tipo": "erro", "severidade": "critica",
             "prioridade": None, "alvos": [{"alvo": alvo["nome"], "commit": alvo["commit"]}],
             "item_catalogo": f"saude/build-{cfg.lower()}", "principio": "P14",
             "passos": [f"msbuild Builds\\VisualStudio2022\\MAW_APP_App.vcxproj /p:Configuration={cfg} /p:Platform=x64"],
             "esperado": "compilação sem erros", "obtido": obtido,
             "evidencias": [{"arquivo": r["log"], "legenda": "log do MSBuild", "embutir": False}],
-            "causa_provavel": None, "sugestao": "corrigir os erros de compilação listados",
+            "causa_provavel": causa, "sugestao": "corrigir os erros de compilação listados",
             "criterio_aceite": f"o build {cfg} compila sem erros", "confianca": "confirmado",
             "assinatura": f"build:{cfg}:" + (assinatura_erro_build(r["erros"][0]) if r["erros"] else "sem-erro"),
             "fonte": "build"}
@@ -906,9 +910,12 @@ def _preparar(args) -> int:
     sandbox.escrever_json(e.pasta / "alvos.json", {"alvos": [a.como_dict() for a in lista], "avisos": avisos})
     for a in lista:
         if a.compartilha_com is None:
-            alvos.criar_worktree(esp, a)
+            alvos.criar_worktree(esp, a, config.ALVOS_DIR)
+    # quem deixou de ser alvo (mesclada, apagada ou já inteira no main) sai de work/alvos com o build dentro
+    removidas, nao_removidas = alvos.limpar_worktrees(esp, [a.nome for a in lista], config.ALVOS_DIR)
     # sem backup aqui: o %APPDATA%\MAW só é salvo e restaurado em volta de quem roda a MAW (a suíte)
-    detalhe = {"alvos": [a.nome for a in lista], "avisos": avisos}
+    detalhe = {"alvos": [a.nome for a in lista], "avisos": avisos, "worktrees_removidas": removidas,
+               "worktrees_nao_removidas": nao_removidas}
     e.concluir("preparar", detalhe)
     return _saida({"ok": True, **detalhe})
 
@@ -1086,8 +1093,14 @@ def _compilar(args) -> int:
                 sandbox.escrever_json(e.pasta / "achados-brutos" / f"build-{a['nome']}-{cfg}.json",
                                       achado_de_build(a, r.como_dict()))
             e.concluir(passo, {"ok": r.ok, "segundos": r.segundos})
-            resumo.append({"alvo": a["nome"], "config": cfg, "ok": r.ok, "segundos": r.segundos,
-                           "avisos": len(r.avisos), "erros": len(r.erros)})
+            linha = {"alvo": a["nome"], "config": cfg, "ok": r.ok, "segundos": r.segundos,
+                     "avisos": len(r.avisos), "erros": len(r.erros), "compiladores": r.compiladores,
+                     "memoria_livre_gb": r.memoria_livre_gb}
+            if r.espera_builds_alheios:  # o log da noite mostra a espera e a retentativa
+                linha["espera_builds_alheios"] = r.espera_builds_alheios
+            if r.retentativa:
+                linha["retentativa"] = r.retentativa
+            resumo.append(linha)
     if not e.feito("compilar") and all(e.feito(f"compilar:{a['nome']}:{cfg}")
                                        for a in _alvos(e) if not a["compartilha_com"] for cfg in _CONFIGS):
         e.concluir("compilar", {"builds": len(resumo)})

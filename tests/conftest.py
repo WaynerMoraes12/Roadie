@@ -40,3 +40,14 @@ def _nunca_restaura_o_appdata_real(monkeypatch):
 
     guardada.__wrapped__ = original
     monkeypatch.setattr(sandbox, "restaurar_pasta", guardada)
+
+
+@pytest.fixture(autouse=True)
+def _compilacao_sem_maquina_real(monkeypatch, tmp_path):
+    """Nenhum teste pega a trava real das compilações, espera um build de verdade da máquina ou depende
+    da memória livre do momento: 32 GB livres e nenhum cl.exe/link.exe de fora."""
+    from maw_agent import build
+
+    monkeypatch.setattr(build, "caminho_da_trava", lambda: tmp_path / "_trava" / "compilacao.lock")
+    monkeypatch.setattr(build, "processos_de_build", lambda: [])
+    monkeypatch.setattr(build, "memoria_livre", lambda: 32 * build.GB)

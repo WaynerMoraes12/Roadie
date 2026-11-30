@@ -4,6 +4,8 @@ import hashlib
 import os
 import re
 import subprocess
+import time
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -111,7 +113,116 @@ def _assinatura(espelho: Path, commit: str) -> str:
     return h.hexdigest()[:16]
 
 
+# ---------- branch que o main já tem inteira ----------
+
+# separador dos campos do `git log` (NUL: o git() tira os espaços das pontas, e \x1c a \x1f contam como espaço)
+_SEP = "\x00"
+
+
+def _normalizar(linha: str) -> str:
+    """Uma linha de diff comparável: sem acentos, sem espaços e sem diferença de maiúsculas."""
+    sem_acento = "".join(c for c in unicodedata.normalize("NFKD", linha) if not unicodedata.combining(c))
+    return "".join(sem_acento.split()).casefold()
+
+
+def _linhas_alteradas(espelho: Path, commit: str) -> tuple | None:
+    """As linhas que o commit muda, por arquivo, normalizadas e sem contexto. None quando não há o que
+    comparar (patch binário ou só linhas em branco)."""
+    saida = git(["show", "--format=", "--no-color", "--no-ext-diff", "--no-renames", "-U0", commit], espelho)
+    linhas: list[tuple[str, str, str]] = []
+    arquivo, cabecalho = "", False
+    for l in saida.splitlines():
+        if l.startswith("diff --git "):
+            arquivo, cabecalho = l[len("diff --git "):], True
+        elif l.startswith("@@"):
+            cabecalho = False
+        elif cabecalho:
+            if l.startswith(("Binary files ", "GIT binary patch")):
+                return None
+        elif l[:1] in ("+", "-"):
+            n = _normalizar(l[1:])
+            if n:
+                linhas.append((arquivo, l[0], n))
+    return tuple(linhas) or None
+
+
+def _metadados(espelho: Path, faixa: str) -> dict[str, tuple[str, str, str]]:
+    """Autor (e-mail), data de autoria e título de cada commit (sem os de merge) da `faixa`."""
+    out = {}
+    formato = "%x00".join(("%H", "%ae", "%aI", "%s"))
+    for l in git(["log", "--no-merges", f"--format={formato}", faixa], espelho).splitlines():
+        partes = l.split(_SEP, 3)
+        if len(partes) == 4:
+            out[partes[0]] = (partes[1].casefold(), partes[2], partes[3].strip())
+    return out
+
+
+def _arquivos(espelho: Path, faixa: str) -> dict[str, frozenset[str]]:
+    """Os arquivos que cada commit (sem os de merge) da `faixa` muda."""
+    out: dict[str, set[str]] = {}
+    atual = None
+    for l in git(["log", "--no-merges", "--no-renames", "--format=%x00%H", "--name-only", faixa],
+                 espelho).splitlines():
+        if l.startswith("\x00"):
+            atual = l[1:].strip()
+            out[atual] = set()
+        elif l.strip() and atual:
+            out[atual].add(l.strip())
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def commits_fora_do_main(espelho: Path, commit: str, base: str = "origin/main") -> tuple[int, list[str]]:
+    """Quantos commits (sem os de merge) a branch tem além da `base` e quais deles a `base` não tem. Um
+    commit conta como já na base quando ela tem:
+    - o mesmo patch (`git cherry`, pelo patch-id);
+    - o mesmo commit levado por cherry-pick com conflito resolvido: mesmo autor, mesma data de autoria,
+      mesmo título e os mesmos arquivos (o cherry-pick conserva os três primeiros);
+    - um commit que muda os mesmos arquivos com as mesmas linhas, comparadas sem contexto, sem espaços,
+      sem acentos e sem diferença de maiúsculas (o patch refeito à mão)."""
+    cherry = [l.split() for l in git(["cherry", base, commit], espelho).splitlines() if l.strip()]
+    fora = [c[1] for c in cherry if len(c) == 2 and c[0] == "+"]
+    if not fora:
+        return len(cherry), []
+    do_main, da_branch = _metadados(espelho, f"{commit}..{base}"), _metadados(espelho, f"{base}..{commit}")
+    arq_main, arq_branch = _arquivos(espelho, f"{commit}..{base}"), _arquivos(espelho, f"{base}..{commit}")
+    identidades = {(do_main[h], arq_main.get(h)) for h in do_main}
+    fora = [h for h in fora if (da_branch.get(h), arq_branch.get(h)) not in identidades]
+    linhas_main: dict[str, tuple | None] = {}
+    restantes = []
+    for h in fora:
+        minhas = _linhas_alteradas(espelho, h) if arq_branch.get(h) else None
+        achou = False
+        for m, arqs in arq_main.items():
+            if minhas is None or arqs != arq_branch.get(h):
+                continue
+            if m not in linhas_main:
+                linhas_main[m] = _linhas_alteradas(espelho, m)
+            if linhas_main[m] == minhas:
+                achou = True
+                break
+        if not achou:
+            restantes.append(h)
+    return len(cherry), restantes
+
+
+def _ja_no_main(espelho: Path, commit: str, rotulo: str, avisos: list[str]) -> bool:
+    """A branch só tem commits que o origin/main já tem: não é alvo, e o aviso diz por quê. Se a
+    comparação falha, ela segue como alvo (com aviso)."""
+    try:
+        total, fora = commits_fora_do_main(espelho, commit)
+    except RuntimeError as ex:
+        avisos.append(f"{rotulo}: não deu para comparar os commits com o origin/main ({ex}); segue como alvo")
+        return False
+    if total and not fora:
+        avisos.append(f"{rotulo}: os {total} commit(s) já estão no origin/main (cherry-pick ou patch "
+                      "equivalente); não é alvo")
+        return True
+    return False
+
+
 def descobrir_alvos(espelho: Path, locais: list[dict]) -> tuple[list[Alvo], list[str]]:
+    """Alvos: o origin/main, cada branch do origin e o HEAD de cada clone local que ele ainda não tem.
+    Branch ancestral do main (mesclada) ou com todos os commits já no main (cherry-pick) fica de fora."""
     avisos: list[str] = []
     main = git(["rev-parse", "origin/main"], espelho)
     candidatos: dict[str, list[dict]] = {"main": [{"branch": "main", "ref": "origin/main",
@@ -121,7 +232,7 @@ def descobrir_alvos(espelho: Path, locais: list[dict]) -> tuple[list[Alvo], list
         if branch in ("HEAD", "main", "origin") or not ref.startswith("origin/"):
             continue
         commit = git(["rev-parse", ref], espelho)
-        if _e_ancestral(espelho, commit, main):
+        if _e_ancestral(espelho, commit, main) or _ja_no_main(espelho, commit, ref, avisos):
             continue
         candidatos.setdefault(branch, []).append({"branch": branch, "ref": ref, "commit": commit,
                                                   "origem": "github"})
@@ -129,7 +240,8 @@ def descobrir_alvos(espelho: Path, locais: list[dict]) -> tuple[list[Alvo], list
         nome_pasta = Path(loc["pasta"]).name
         if loc["sujo"]:
             avisos.append(f"{nome_pasta}: há alterações não commitadas em {loc['branch']}; não foram testadas")
-        if _e_ancestral(espelho, loc["commit"], main):
+        if _e_ancestral(espelho, loc["commit"], main) or \
+                _ja_no_main(espelho, loc["commit"], f"{nome_pasta}: {loc['branch']}", avisos):
             continue
         existentes = candidatos.setdefault(loc["branch"], [])
         novo = {"branch": loc["branch"], "ref": loc["ref"], "commit": loc["commit"],
@@ -207,6 +319,51 @@ def criar_worktree(espelho: Path, alvo: Alvo, raiz: Path = config.ALVOS_DIR) -> 
     git(["worktree", "prune"], espelho)
     git(["worktree", "add", "-q", "--force", "--detach", str(destino), alvo.commit], espelho)
     return destino
+
+
+def remover_worktree(espelho: Path, destino: Path, tentativas: int = 5, espera: float = 1.0) -> None:
+    """`git worktree remove --force` (leva junto o que o build deixou dentro); se o Windows ainda segura
+    algum arquivo (pdb, exe recém-fechado), tenta de novo e, no fim, apaga a pasta pela sandbox e poda o
+    registro."""
+    destino = Path(destino)
+    sandbox.garantir_escrita(destino)
+    ultimo: Exception | None = None
+    for i in range(tentativas):
+        try:
+            if destino.exists():
+                try:
+                    git(["worktree", "remove", "--force", str(destino)], Path(espelho))
+                except RuntimeError:
+                    pass  # não registrada ou arquivo preso: a sandbox tenta abaixo
+            if destino.exists():
+                sandbox.remover(destino)
+            ultimo = None
+            break
+        except OSError as ex:
+            ultimo = ex
+            time.sleep(espera * (i + 1))
+    git(["worktree", "prune"], Path(espelho))
+    if ultimo is not None or destino.exists():
+        raise OSError(f"não consegui remover a worktree {destino}: {ultimo}")
+
+
+def limpar_worktrees(espelho: Path, manter: Iterable[str],
+                     raiz: Path | None = None) -> tuple[list[str], list[str]]:
+    """Remove de `raiz` (work/alvos) a worktree de quem não é mais alvo (branch mesclada, apagada ou já
+    inteira no main), com o build dentro: o disco volta. Devolve (removidas, erros); um erro não para as
+    outras."""
+    raiz = Path(raiz) if raiz is not None else config.ALVOS_DIR
+    if not raiz.is_dir():
+        return [], []
+    manter = set(manter)
+    removidas, erros = [], []
+    for pasta in sorted(p for p in raiz.iterdir() if p.is_dir() and p.name not in manter):
+        try:
+            remover_worktree(espelho, pasta)
+            removidas.append(pasta.name)
+        except (OSError, RuntimeError) as ex:
+            erros.append(f"worktree {pasta.name} não removida: {ex}")
+    return removidas, erros
 
 
 def _lista_de_arquivos(pasta: Path) -> list[list]:

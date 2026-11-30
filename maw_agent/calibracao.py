@@ -161,28 +161,8 @@ def criar_worktree(espelho: Path, commit: str, destino: Path) -> Path:
 
 
 def remover_worktree(espelho: Path, destino: Path, tentativas: int = 5, espera: float = 1.0) -> None:
-    """`git worktree remove --force`; se o Windows ainda segura algum arquivo (pdb, exe recém-
-    fechado), tenta de novo e, no fim, apaga a pasta pela sandbox e poda o registro."""
-    destino = Path(destino)
-    sandbox.garantir_escrita(destino)
-    ultimo: Exception | None = None
-    for i in range(tentativas):
-        try:
-            if destino.exists():
-                try:
-                    alvos.git(["worktree", "remove", "--force", str(destino)], Path(espelho))
-                except RuntimeError:
-                    pass  # não registrada ou arquivo preso: a sandbox tenta abaixo
-            if destino.exists():
-                sandbox.remover(destino)
-            ultimo = None
-            break
-        except OSError as ex:
-            ultimo = ex
-            time.sleep(espera * (i + 1))
-    alvos.git(["worktree", "prune"], Path(espelho))
-    if ultimo is not None or destino.exists():
-        raise OSError(f"não consegui remover a worktree de calibração {destino}: {ultimo}")
+    """A mesma remoção das worktrees dos alvos (`alvos.remover_worktree`)."""
+    alvos.remover_worktree(espelho, destino, tentativas, espera)
 
 
 # ---------- orquestração ----------

@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 import pytest
@@ -280,3 +281,143 @@ def test_script_python_da_raiz_conta_como_codigo(mundo):
     por_nome = {a.nome: a for a in alvos.descobrir_alvos(esp, [])[0]}
     assert por_nome["feature-servico"].compartilha_com is None
     assert por_nome["docs-w"].compartilha_com == "main"
+
+
+# ---------- branch que o main já tem inteira (cherry-pick) não é alvo ----------
+
+def _commit_utf8(repo: Path, arquivo: str, texto: str, msg: str, data_autor: str | None = None) -> str:
+    """Commit com o arquivo em UTF-8 e, se pedido, a data de autoria de outro commit (como no cherry-pick)."""
+    (repo / arquivo).parent.mkdir(parents=True, exist_ok=True)
+    (repo / arquivo).write_bytes(texto.encode("utf-8"))
+    sh("add", "-A", cwd=repo)
+    env = {**os.environ, **({"GIT_AUTHOR_DATE": data_autor} if data_autor else {})}
+    subprocess.run(["git", "commit", "-qm", msg], cwd=repo, check=True, capture_output=True, env=env)
+    return sh("rev-parse", "HEAD", cwd=repo)
+
+
+def _na_branch(mundo, branch: str, *commits: tuple[str, str, str]) -> list[str]:
+    """Cria `branch` a partir do main da origem com os commits (arquivo, texto, mensagem)."""
+    o = mundo["origem"]
+    sh("checkout", "-q", "main", cwd=o)
+    sh("checkout", "-qb", branch, cwd=o)
+    shas = [_commit_utf8(o, *c) for c in commits]
+    sh("checkout", "-q", "main", cwd=o)
+    return shas
+
+
+def _publicar(mundo, *refs: str):
+    sh("push", "-q", str(mundo["bare"]), *refs, cwd=mundo["origem"])
+    return alvos.garantir_espelho(mundo["tmp"] / "espelho", str(mundo["bare"]))
+
+
+def _nomes_e_avisos(esp, locais=()):
+    lista, avisos = alvos.descobrir_alvos(esp, list(locais))
+    return sorted(a.nome for a in lista), avisos
+
+
+def test_branch_com_todos_os_commits_levados_por_cherry_pick_nao_e_alvo(mundo):
+    a, b = _na_branch(mundo, "feature/levada", ("Source/l.cpp", "l\n", "feat: l"), ("Source/m.cpp", "m\n", "feat: m"))
+    sh("cherry-pick", a, b, cwd=mundo["origem"])
+    esp = _publicar(mundo, "main", "feature/levada")
+    assert alvos.commits_fora_do_main(esp, b) == (2, [])
+    nomes, avisos = _nomes_e_avisos(esp)
+    assert "feature-levada" not in nomes and {"main", "feature-x", "docs-y"} <= set(nomes)
+    assert any(x.startswith("origin/feature/levada:") and "2 commit(s) já estão no origin/main" in x
+               and "não é alvo" in x for x in avisos)
+
+
+def test_cherry_pick_com_conflito_resolvido_conta_como_no_main(mundo):
+    """O patch mudou no main (conflito resolvido), mas o cherry-pick conserva autor, data de autoria e título."""
+    [k] = _na_branch(mundo, "feature/conflito", ("Source/k.cpp", "versao da branch\n", "fix: k"))
+    data = sh("log", "-1", "--format=%aI", k, cwd=mundo["origem"])
+    _commit_utf8(mundo["origem"], "Source/k.cpp", "versao resolvida no main\n", "fix: k", data_autor=data)
+    esp = _publicar(mundo, "main", "feature/conflito")
+    assert sh("cherry", "origin/main", k, cwd=esp).startswith("+")  # o patch-id sozinho não acharia
+    assert alvos.commits_fora_do_main(esp, k) == (1, [])
+    assert "feature-conflito" not in _nomes_e_avisos(esp)[0]
+
+
+def test_mesmo_titulo_e_data_em_outro_arquivo_continua_alvo(mundo):
+    [k] = _na_branch(mundo, "feature/parecida", ("Source/k.cpp", "k\n", "fix: k"))
+    data = sh("log", "-1", "--format=%aI", k, cwd=mundo["origem"])
+    _commit_utf8(mundo["origem"], "Source/outro.cpp", "outro\n", "fix: k", data_autor=data)
+    esp = _publicar(mundo, "main", "feature/parecida")
+    assert alvos.commits_fora_do_main(esp, k) == (1, [k])
+    assert "feature-parecida" in _nomes_e_avisos(esp)[0]
+
+
+def test_patch_refeito_so_com_acentos_e_espacos_conta_como_no_main(mundo):
+    [t] = _na_branch(mundo, "feature/refeita",
+                     ("Source/t.cpp", "// nao usa o cache\nint x = 1;\n", "test: aceita a ordem nova"))
+    _commit_utf8(mundo["origem"], "Source/t.cpp", "// não usa o cache\nint  x = 1;\n\n", "test: aceita as duas ordens")
+    esp = _publicar(mundo, "main", "feature/refeita")
+    assert alvos.commits_fora_do_main(esp, t) == (1, [])
+    assert "feature-refeita" not in _nomes_e_avisos(esp)[0]
+
+
+def test_patch_com_outra_linha_continua_alvo(mundo):
+    [t] = _na_branch(mundo, "feature/diferente", ("Source/t.cpp", "int x = 1;\n", "fix: t"))
+    _commit_utf8(mundo["origem"], "Source/t.cpp", "int x = 2;\n", "fix: t de outro jeito")
+    esp = _publicar(mundo, "main", "feature/diferente")
+    assert alvos.commits_fora_do_main(esp, t) == (1, [t])
+
+
+def test_branch_com_um_commit_novo_alem_dos_levados_continua_alvo(mundo):
+    a, novo = _na_branch(mundo, "feature/meio", ("Source/a2.cpp", "a2\n", "feat: a2"), ("Source/n.cpp", "n\n", "feat: n"))
+    sh("cherry-pick", a, cwd=mundo["origem"])
+    esp = _publicar(mundo, "main", "feature/meio")
+    assert alvos.commits_fora_do_main(esp, novo) == (2, [novo])
+    nomes, avisos = _nomes_e_avisos(esp)
+    assert "feature-meio" in nomes and not any("feature/meio" in x for x in avisos)
+
+
+def test_clone_local_com_tudo_no_main_nao_e_alvo(mundo):
+    esp = alvos.garantir_espelho(mundo["tmp"] / "espelho", str(mundo["bare"]))
+    pasta = _clone_do_usuario(mundo, "MAW_lote", "main")
+    sh("checkout", "-qb", "fix/lote", cwd=pasta)
+    c = _commit_utf8(pasta, "Source/z.cpp", "z\n", "fix: z")
+    sh("fetch", "-q", str(pasta), "fix/lote", cwd=mundo["origem"])
+    sh("cherry-pick", c, cwd=mundo["origem"])
+    _publicar(mundo, "main")
+    nomes, avisos = _nomes_e_avisos(esp, alvos.importar_clones_locais(esp, [pasta]))
+    assert "fix-lote" not in nomes
+    assert any(x.startswith("MAW_lote: fix/lote:") and "não é alvo" in x for x in avisos)
+
+
+def test_comparacao_que_falha_mantem_o_alvo_com_aviso(mundo, monkeypatch):
+    esp = alvos.garantir_espelho(mundo["tmp"] / "espelho", str(mundo["bare"]))
+
+    def quebrado(*a, **k):
+        raise RuntimeError("git cherry falhou")
+
+    monkeypatch.setattr(alvos, "commits_fora_do_main", quebrado)
+    nomes, avisos = _nomes_e_avisos(esp)
+    assert {"feature-x", "docs-y"} <= set(nomes)
+    assert any("não deu para comparar" in x and "segue como alvo" in x for x in avisos)
+
+
+# ---------- quem não é mais alvo sai de work/alvos com o build dentro ----------
+
+def test_limpar_worktrees_tira_quem_nao_e_mais_alvo_com_o_build(mundo, tmp_path):
+    esp = alvos.garantir_espelho(mundo["tmp"] / "espelho", str(mundo["bare"]))
+    lista, _ = alvos.descobrir_alvos(esp, [])
+    raiz = tmp_path / "alvos"
+    for a in lista:
+        if a.compartilha_com is None:
+            alvos.criar_worktree(esp, a, raiz)
+    x = next(a for a in lista if a.nome == "feature-x")
+    velha = alvos.criar_worktree(esp, alvos.Alvo("feature-velha", "feature/velha", x.ref, x.commit, "github", "s"), raiz)
+    obj = velha / "Builds" / "VisualStudio2022" / "x64" / "Release" / "App" / "a.obj"
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(b"0" * 4096)  # o build que ocupa o disco (fora do git)
+    (raiz / "sobra-sem-git").mkdir()
+    (raiz / "sobra-sem-git" / "x.txt").write_text("x")  # worktree que caiu pela metade
+    removidas, erros = alvos.limpar_worktrees(esp, [a.nome for a in lista], raiz)
+    assert removidas == ["feature-velha", "sobra-sem-git"] and erros == []
+    assert not velha.exists() and not (raiz / "sobra-sem-git").exists()
+    assert all((raiz / a.nome / "Source").is_dir() for a in lista if a.compartilha_com is None)
+    assert "feature-velha" not in sh("worktree", "list", cwd=esp)
+
+
+def test_limpar_worktrees_sem_pasta_nao_faz_nada(tmp_path):
+    assert alvos.limpar_worktrees(tmp_path / "espelho", ["main"], tmp_path / "nao-existe") == ([], [])

@@ -414,6 +414,62 @@ def test_compilar_conclui_a_fase_quando_todos_os_builds_rodaram(sprint, monkeypa
     assert s.feito("compilar:main:Release") and s.feito("compilar:main:Debug") and s.feito("compilar")
 
 
+def test_compilar_registra_a_retentativa_no_json_do_build_e_no_log_da_noite(sprint, monkeypatch, capsys):
+    e = sprint["estado"]
+    ret = {"motivo": "a.cpp(148): fatal error C1002: sem heap no passo 2", "compiladores_antes": 8,
+           "segundos_antes": 5.0, "log_antes": "build-main-Release-sem-memoria.log", "memoria_livre_gb": 9.5,
+           "ok": True}
+    espera = {"processos": ["cl.exe (11)"], "segundos": 30.0, "terminaram": True}
+
+    def compilar(alvo, wt, cfg, logs):
+        r = build.ResultadoBuild(alvo, cfg, True, 9.0, [], [], "x.exe", "l.log",
+                                 compiladores=1 if cfg == "Release" else 10, memoria_livre_gb=20.0)
+        if cfg == "Release":
+            r.retentativa, r.espera_builds_alheios = ret, espera
+        return r
+
+    monkeypatch.setattr(build, "compilar", compilar)
+    capsys.readouterr()
+    assert fases._compilar(Args()) == 0
+    gravado = _ler(e.pasta / "builds" / "main-Release.json")
+    assert gravado["retentativa"] == ret and gravado["espera_builds_alheios"] == espera
+    # a saída do `sprint compilar` é o que a noite grava no log
+    saida = json.loads(capsys.readouterr().out)
+    rel, dbg = ({b["config"]: b for b in saida["builds"]}[c] for c in ("Release", "Debug"))
+    assert rel["retentativa"] == ret and rel["espera_builds_alheios"] == espera and rel["compiladores"] == 1
+    assert "retentativa" not in dbg and dbg["compiladores"] == 10 and dbg["memoria_livre_gb"] == 20.0
+
+
+def test_preparar_tira_de_work_alvos_quem_nao_e_mais_alvo(sprint, monkeypatch, capsys):
+    """O preparar cria a worktree de cada alvo e entrega a lista à limpeza, que tira as outras."""
+    from maw_agent import alvos
+    e = sprint["estado"]
+    esp = sprint["tmp"] / "espelho"
+    main = alvos.Alvo("main", "main", "origin/main", COMMIT, "github", "s")
+    chamadas = {}
+    monkeypatch.setattr(alvos, "prova_intocada", lambda pastas: {})
+    monkeypatch.setattr(alvos, "garantir_espelho", lambda: esp)
+    monkeypatch.setattr(alvos, "importar_clones_locais", lambda espelho, pastas: [])
+    monkeypatch.setattr(alvos, "descobrir_alvos", lambda espelho, locais: (
+        [main], ["MAW_x: fix/y: os 3 commit(s) já estão no origin/main (cherry-pick ou patch equivalente); não é alvo"]))
+    monkeypatch.setattr(alvos, "criar_worktree", lambda espelho, a, raiz: chamadas.setdefault("criar", []).append(
+        (a.nome, raiz)))
+
+    def limpar(espelho, manter, raiz):
+        chamadas["limpar"] = (espelho, list(manter), raiz)
+        return ["fix-y"], ["worktree velha não removida: arquivo preso"]
+
+    monkeypatch.setattr(alvos, "limpar_worktrees", limpar)
+    capsys.readouterr()
+    assert fases._preparar(Args()) == 0
+    assert chamadas["criar"] == [("main", config.ALVOS_DIR)]
+    assert chamadas["limpar"] == (esp, ["main"], config.ALVOS_DIR)
+    saida = json.loads(capsys.readouterr().out)
+    assert saida["worktrees_removidas"] == ["fix-y"]
+    assert saida["worktrees_nao_removidas"] == ["worktree velha não removida: arquivo preso"]
+    assert any("não é alvo" in a for a in _ler(e.pasta / "alvos.json")["avisos"])
+
+
 def test_reverificacoes_escritas_a_mao_antes_da_consolidacao_valem_e_nao_realimentam(sprint):
     e = sprint["estado"]
     ultimo = dict(_achado_valido(), assinatura="Source/a.cpp::f::condicao")
