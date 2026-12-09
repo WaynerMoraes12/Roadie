@@ -726,13 +726,24 @@ def _enviar_tecla_real(t: Tecla) -> None:
 
 # ---------------------------------------------------------------- UI Automation
 
+def _sem_acento(s: str | None) -> str:
+    s = unicodedata.normalize("NFKD", s or "")
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
 def _norm(s: str | None) -> str:
     s = (s or "").replace("&", "").replace("…", "...").strip()
     s = re.sub(r"\s+", " ", s)
     s = re.sub(r"\s*\.\.\.$", "", s)
     # o mesmo nome pode vir com ou sem acento, conforme o idioma do sistema
-    s = unicodedata.normalize("NFKD", s.casefold())
-    return "".join(c for c in s if not unicodedata.combining(c))
+    return _sem_acento(s.casefold())
+
+
+def _titulo_casa(padrao: str | re.Pattern, titulo: str | None) -> bool:
+    """A regex casa com o título da janela, com ou sem acento nos dois."""
+    if isinstance(padrao, re.Pattern):
+        return re.search(_sem_acento(padrao.pattern), _sem_acento(titulo), padrao.flags) is not None
+    return re.search(_sem_acento(padrao), _sem_acento(titulo)) is not None
 
 
 def _casa(nome: str, alvo: str | re.Pattern, prefixo: bool = False) -> bool:
@@ -1691,9 +1702,9 @@ class SessaoApp:
         return [_texto(h) for h in self._janelas_hwnd()]
 
     def janela_por_titulo(self, padrao: str, timeout: float = 5.0) -> int:
-        """hwnd da janela do processo cujo título casa com a regex (0 se não apareceu)."""
-        rx = re.compile(padrao)
-        return self.esperar(lambda: next((h for h in self._janelas_hwnd() if rx.search(_texto(h))), 0),
+        """hwnd da janela do processo cujo título casa com a regex, sem contar acento (0 se não apareceu)."""
+        re.compile(padrao)  # regex inválida falha aqui, não dentro da espera
+        return self.esperar(lambda: next((h for h in self._janelas_hwnd() if _titulo_casa(padrao, _texto(h))), 0),
                             timeout) or 0
 
     def fechar_janela(self, padrao: str) -> bool:

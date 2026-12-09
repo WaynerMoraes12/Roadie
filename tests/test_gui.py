@@ -120,6 +120,14 @@ def test_prefixo_casa_sem_acento():
     assert not gui._casa("Ação", "Acao rapida", prefixo=True)
 
 
+def test_titulo_de_janela_casa_sem_acento():
+    assert gui._titulo_casa(r"^MAW - Historico$", "MAW - Histórico")
+    assert gui._titulo_casa(r"^MAW - Histórico$", "MAW - Historico")
+    assert gui._titulo_casa(r"^Capa de teste$", "Capa de teste")
+    assert not gui._titulo_casa(r"^MAW - Historico$", "MAW - historico.maw *")
+    assert not gui._titulo_casa(r"^MAW - Historico$", "MAW - Histórico 2")
+
+
 def test_regex_ve_o_nome_como_veio():
     assert gui._casa("Configurações", "Configuracoes")  # texto: o acento nao conta
     assert not gui._casa("Configurações", re.compile(r"^Configuracoes$"))  # regex: o nome cru
