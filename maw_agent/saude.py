@@ -75,3 +75,8 @@ def filtrar(mensagens: list[tuple[int, str]], pid: int | None = None) -> list[st
 
 def assercoes(mensagens: list[str]) -> list[str]:
     return [m.strip() for m in mensagens if "JUCE Assertion failure" in m]
+
+
+def assercoes_do_relatorio(texto: str) -> list[str]:
+    """As linhas de jassert que a propria MAW escreve no stdout da suite (o contador dela)."""
+    return [l.strip() for l in texto.splitlines() if l.strip().startswith("JUCE Assertion failure")]

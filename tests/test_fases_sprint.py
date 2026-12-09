@@ -893,3 +893,31 @@ def test_consolidar_com_espelho_ilegivel_nao_remove_nada_e_diz_por_que(sprint, m
     [a] = _ler(e.pasta / "achados.json")
     assert a["estado"] == "nao_verificavel"
     assert any("alvo removido" in m and "for-each-ref" in m for m in _ler(e.pasta / "erros_agente.json"))
+
+
+def test_suite_conta_so_jassert_do_processo_dela_e_do_relatorio(sprint, monkeypatch):
+    # as MAW filhas que a suite abre disparam jassert de proposito; o contador da MAW escreve os reais no stdout
+    class Captura:
+        erro = None
+        mensagens = [(41, "JUCE Assertion failure in filha.cpp:340"),
+                     (42, "JUCE Assertion failure in juce_LeakedObjectDetector.h:116"),
+                     (7, "JUCE Assertion failure in b.cpp:2")]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
+
+    def rodar_suite(exe, cwd, timeout=1800, env=None):
+        r = suite.interpretar_suite(SAIDA_OK + "JUCE Assertion failure in c.cpp:3\r\n", 0, 1.0)
+        r.pid = 7
+        return r
+
+    monkeypatch.setattr(fases.saude, "CapturaDepuracao", Captura)
+    monkeypatch.setattr(suite, "rodar_suite", rodar_suite)
+    sprint["compilado"]("Debug")
+    sprint["compilado"]("Release")
+    fases._suite(Args())
+    d = _ler(sprint["estado"].pasta / "suites" / "main.json")
+    assert d["assercoes"] == ["JUCE Assertion failure in b.cpp:2", "JUCE Assertion failure in c.cpp:3"]

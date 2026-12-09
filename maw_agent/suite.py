@@ -182,26 +182,41 @@ def _texto(dados) -> str:
 def executar(exe: Path, argumento: str, cwd: Path, timeout: int,
              env: dict[str, str] | None = None) -> tuple[int | None, str, str, float]:
     """(código de saída — None no tempo esgotado —, stdout, stderr, segundos), as duas saídas redigidas."""
+    return _executar(exe, argumento, cwd, timeout, env)[:4]
+
+
+def _executar(exe: Path, argumento: str, cwd: Path, timeout: int,
+              env: dict[str, str] | None = None) -> tuple[int | None, str, str, float, int | None]:
+    """O mesmo que `executar`, com o pid do processo no fim."""
     k32 = ctypes.windll.kernel32
     modo_anterior = k32.GetErrorMode()
     k32.SetErrorMode(modo_anterior | _SEM_DIALOGOS)
     inicio = time.monotonic()
+    pid = None
     try:
-        p = subprocess.run([str(exe), argumento], cwd=cwd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, env=env)
-        codigo, saida, erro = p.returncode, p.stdout or "", p.stderr or ""
-    except subprocess.TimeoutExpired as e:
-        erro = _texto(e.stderr)
-        codigo, saida = None, _texto(e.stdout)
-        erro = (erro + "\n" if erro else "") + f"TIMEOUT depois de {timeout}s"
+        with subprocess.Popen([str(exe), argumento], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, encoding="utf-8", errors="replace", env=env) as p:
+            pid = p.pid
+            try:
+                saida, erro = p.communicate(timeout=timeout)
+                codigo = p.returncode
+            except subprocess.TimeoutExpired:
+                p.kill()
+                saida, erro = p.communicate()
+                codigo = None
+                erro = (_texto(erro) + "\n" if erro else "") + f"TIMEOUT depois de {timeout}s"
+        saida, erro = _texto(saida), _texto(erro)
     finally:
         k32.SetErrorMode(modo_anterior)
-    return codigo, redacao.redigir(saida), redacao.redigir(erro), round(time.monotonic() - inicio, 1)
+    return codigo, redacao.redigir(saida), redacao.redigir(erro), round(time.monotonic() - inicio, 1), pid
 
 
 def rodar_suite(exe: Path, cwd: Path, timeout: int = 1800, env: dict[str, str] | None = None) -> ResultadoSuite:
-    codigo, saida, erro, seg = executar(exe, "--run-tests", cwd, timeout, env)
-    return interpretar_suite(saida, codigo, seg, stderr=erro)
+    codigo, saida, erro, seg, pid = _executar(exe, "--run-tests", cwd, timeout, env)
+    r = interpretar_suite(saida, codigo, seg, stderr=erro)
+    # fora do como_dict: so serve para separar as mensagens de depuracao deste processo
+    r.pid = pid
+    return r
 
 
 def rodar_benchmark(exe: Path, cwd: Path, timeout: int = 1800, env: dict[str, str] | None = None) -> dict:

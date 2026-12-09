@@ -1171,7 +1171,11 @@ def _suite_de_um_alvo(e: estado.Estado, a: dict, itens: list[dict], env: dict[st
         with saude.CapturaDepuracao() as cap:
             r = suite.rodar_suite(build.caminho_exe(wt, "Debug"), cwd, env=env)
         d = r.como_dict()
-        d["assercoes"] = [redacao.redigir(x) for x in saude.assercoes(saude.filtrar(cap.mensagens))]
+        # so o processo da suite: os testes da MAW abrem outras MAW que disparam jassert de proposito
+        # (--testar-assercao e --testar-assercao-tardia), e o contador dela escreve os de verdade no stdout
+        pid = getattr(r, "pid", None)
+        d["assercoes"] = [redacao.redigir(x) for x in saude.assercoes(saude.filtrar(cap.mensagens, pid))
+                          + saude.assercoes_do_relatorio(r.bruto)]
         d["captura_erro"] = cap.erro
         # os blocos "SONDA ..." são do agente: nunca contam contra a suíte existente da MAW
         da_maw, blocos_sondas = sondas.separar_blocos(d)

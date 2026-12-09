@@ -76,16 +76,31 @@ def test_executar_passa_o_ambiente(tmp_path):
     assert codigo == 0 and "valor-do-teste" in saida
 
 
+class _PopenFalso:
+    def __init__(self, args, **kw):
+        self.args, self.pid, self.returncode, self.morto = args, 1234, 0, False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return None
+
+    def kill(self):
+        self.morto = True
+
+
 def test_executar_desliga_dialogos_de_erro_no_filho_e_restaura(tmp_path, monkeypatch):
     k32 = ctypes.windll.kernel32
     original = k32.GetErrorMode()
     visto = {}
 
-    def run_falso(args, **kw):
-        visto["modo"] = k32.GetErrorMode()
-        return suite.subprocess.CompletedProcess(args, 0, "", "")
+    class PopenFalso(_PopenFalso):
+        def communicate(self, timeout=None):
+            visto["modo"] = k32.GetErrorMode()
+            return "", ""
 
-    monkeypatch.setattr(suite.subprocess, "run", run_falso)
+    monkeypatch.setattr(suite.subprocess, "Popen", PopenFalso)
     k32.SetErrorMode(0)
     try:
         suite.executar(Path("x.exe"), "--run-tests", tmp_path, 10)
@@ -155,18 +170,23 @@ def test_executar_devolve_stdout_e_stderr_separados_e_redigidos(tmp_path):
 def test_executar_no_tempo_esgotado_guarda_o_parcial_de_cada_saida(tmp_path, monkeypatch):
     chave = "AIza" + "y" * 35
 
-    def run_falso(args, **kw):
-        raise suite.subprocess.TimeoutExpired(args, 5, output=f"parcial {chave}".encode(),
-                                              stderr=b"rodando: A / preso")
-    monkeypatch.setattr(suite.subprocess, "run", run_falso)
+    class PopenFalso(_PopenFalso):
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                raise suite.subprocess.TimeoutExpired(self.args, timeout)
+            assert self.morto  # o parcial so vem depois de matar
+            return f"parcial {chave}", "rodando: A / preso"
+
+    monkeypatch.setattr(suite.subprocess, "Popen", PopenFalso)
     codigo, saida, erro, _ = suite.executar(Path("x.exe"), "--run-tests", tmp_path, 5)
     assert codigo is None and saida == "parcial [REDACTED]"
     assert erro.startswith("rodando: A / preso") and "TIMEOUT depois de 5s" in erro
 
 
 def test_rodar_suite_interpreta_so_o_stdout(tmp_path, monkeypatch):
-    monkeypatch.setattr(suite, "executar", lambda *a, **k: (1, FALHA, PROGRESSO, 2.0))
+    monkeypatch.setattr(suite, "_executar", lambda *a, **k: (1, FALHA, PROGRESSO, 2.0, 99))
     r = suite.rodar_suite(Path("x.exe"), tmp_path)
+    assert r.pid == 99
     assert r.total_falhas == 1 and r.ultimo_bloco == "Bloco B / faz y"
     assert not any("rodando" in d for d in r.detalhes)
 
@@ -178,3 +198,11 @@ def test_rodar_benchmark_le_a_tabela_do_stdout_e_guarda_o_stderr(tmp_path, monke
     assert [l["trilhas"] for l in b["linhas"]] == [1, 32] and b["exit_code"] == 0
     assert b["cabecalho"] == ["Plugin do master descarregado"]
     assert b["stderr"] == "rodando: algo\n" and "rodando" not in b["bruto"]
+
+
+def test_rodar_suite_guarda_o_pid_fora_do_dict(tmp_path):
+    import sys
+    r = suite.rodar_suite(Path(sys.executable), tmp_path, timeout=60)
+    assert isinstance(r.pid, int) and r.pid > 0
+    assert r.exit_code not in (None, 0)  # o python recusa --run-tests
+    assert "pid" not in r.como_dict()
