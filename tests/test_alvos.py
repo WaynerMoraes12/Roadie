@@ -317,7 +317,7 @@ def _nomes_e_avisos(esp, locais=()):
 
 def test_branch_com_todos_os_commits_levados_por_cherry_pick_nao_e_alvo(mundo):
     a, b = _na_branch(mundo, "feature/levada", ("Source/l.cpp", "l\n", "feat: l"), ("Source/m.cpp", "m\n", "feat: m"))
-    sh("cherry-pick", a, b, cwd=mundo["origem"])
+    sh("cherry-pick", "-x", a, b, cwd=mundo["origem"])
     esp = _publicar(mundo, "main", "feature/levada")
     assert alvos.commits_fora_do_main(esp, b) == (2, [])
     nomes, avisos = _nomes_e_avisos(esp)
@@ -364,7 +364,7 @@ def test_patch_com_outra_linha_continua_alvo(mundo):
 
 def test_branch_com_um_commit_novo_alem_dos_levados_continua_alvo(mundo):
     a, novo = _na_branch(mundo, "feature/meio", ("Source/a2.cpp", "a2\n", "feat: a2"), ("Source/n.cpp", "n\n", "feat: n"))
-    sh("cherry-pick", a, cwd=mundo["origem"])
+    sh("cherry-pick", "-x", a, cwd=mundo["origem"])
     esp = _publicar(mundo, "main", "feature/meio")
     assert alvos.commits_fora_do_main(esp, novo) == (2, [novo])
     nomes, avisos = _nomes_e_avisos(esp)
@@ -377,7 +377,7 @@ def test_clone_local_com_tudo_no_main_nao_e_alvo(mundo):
     sh("checkout", "-qb", "fix/lote", cwd=pasta)
     c = _commit_utf8(pasta, "Source/z.cpp", "z\n", "fix: z")
     sh("fetch", "-q", str(pasta), "fix/lote", cwd=mundo["origem"])
-    sh("cherry-pick", c, cwd=mundo["origem"])
+    sh("cherry-pick", "-x", c, cwd=mundo["origem"])
     _publicar(mundo, "main")
     nomes, avisos = _nomes_e_avisos(esp, alvos.importar_clones_locais(esp, [pasta]))
     assert "fix-lote" not in nomes
