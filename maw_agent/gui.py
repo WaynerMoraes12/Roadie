@@ -739,16 +739,22 @@ def _norm(s: str | None) -> str:
     return _sem_acento(s.casefold())
 
 
+def busca_sem_acento(padrao: str | re.Pattern, texto: str | None, flags: int = 0) -> re.Match | None:
+    """re.search com o padrão e o texto sem acento: a MAW traduzida acentua títulos e avisos que o padrão pode ter
+    escrito sem acento (e o contrário)."""
+    if isinstance(padrao, re.Pattern):
+        return re.search(_sem_acento(padrao.pattern), _sem_acento(texto), padrao.flags | flags)
+    return re.search(_sem_acento(padrao), _sem_acento(texto), flags)
+
+
 def _titulo_casa(padrao: str | re.Pattern, titulo: str | None) -> bool:
     """A regex casa com o título da janela, com ou sem acento nos dois."""
-    if isinstance(padrao, re.Pattern):
-        return re.search(_sem_acento(padrao.pattern), _sem_acento(titulo), padrao.flags) is not None
-    return re.search(_sem_acento(padrao), _sem_acento(titulo)) is not None
+    return busca_sem_acento(padrao, titulo) is not None
 
 
 def _casa(nome: str, alvo: str | re.Pattern, prefixo: bool = False) -> bool:
     if isinstance(alvo, re.Pattern):
-        return alvo.search(nome or "") is not None
+        return busca_sem_acento(alvo, nome) is not None
     n, a = _norm(nome), _norm(alvo)
     return n == a or (prefixo and bool(a) and n.startswith(a))
 

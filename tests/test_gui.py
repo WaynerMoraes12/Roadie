@@ -128,10 +128,21 @@ def test_titulo_de_janela_casa_sem_acento():
     assert not gui._titulo_casa(r"^MAW - Historico$", "MAW - Histórico 2")
 
 
-def test_regex_ve_o_nome_como_veio():
-    assert gui._casa("Configurações", "Configuracoes")  # texto: o acento nao conta
-    assert not gui._casa("Configurações", re.compile(r"^Configuracoes$"))  # regex: o nome cru
+def test_regex_tambem_casa_sem_acento():
+    assert gui._casa("Configurações", "Configuracoes")
+    assert gui._casa("Configurações", re.compile(r"^Configuracoes$"))
+    assert gui._casa("Configuracoes", re.compile(r"^Configurações$"))
+    # a regex continua vendo o resto do nome como veio: o & e as reticências contam
     assert gui._casa("&Configurações...", re.compile(r"^&Configurações\.\.\.$"))
+    assert not gui._casa("&Configurações...", re.compile(r"^Configuracoes$"))
+    assert not gui._casa("configurações", re.compile(r"^Configuracoes$"))
+
+
+def test_busca_sem_acento_respeita_as_flags():
+    assert gui.busca_sem_acento(re.compile(r"arquivo de audio nao encontrado", re.I),
+                                "Arquivo de áudio não encontrado")
+    assert gui.busca_sem_acento(r"projeto nao salvo", "Projeto não salvo", re.I)
+    assert not gui.busca_sem_acento(r"projeto nao salvo", "Projeto não salvo")
 
 
 def test_app_ja_aberta_nao_toca_no_ambiente(ambiente, tmp_path, monkeypatch):
