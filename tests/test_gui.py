@@ -120,6 +120,43 @@ def test_prefixo_casa_sem_acento():
     assert not gui._casa("Ação", "Acao rapida", prefixo=True)
 
 
+def test_escala_global_encolhe_so_quando_a_janela_nao_cabe():
+    # 1920 x 1080 em 150%, barra de tarefas de 48 px: 1280 x 688 pontos de área de trabalho
+    assert gui.escala_global(1280, 688) == pytest.approx(0.948, abs=0.001)
+    assert gui.escala_global(1536, 816) == 1.0   # 125%: cabe
+    assert gui.escala_global(1920, 1032) == 1.0  # 100%
+    assert gui.escala_global(1920, 1032, pedida=1.25) == 1.25
+    assert gui.escala_global(1280, 688, pedida=1.5) == pytest.approx(0.948, abs=0.001)
+    assert gui.escala_global(600, 400) == 0.5
+
+
+def test_escala_global_fixada_pelo_ambiente(monkeypatch):
+    monkeypatch.setenv(gui.VARIAVEL_ESCALA_GLOBAL, "0.9")
+    assert gui.escala_global_da_tela(0) == 0.9
+
+
+class _Ret:
+    left, top, right, bottom = 100, 200, 300, 260
+
+
+class _Info:
+    rectangle = _Ret()
+
+
+class _Sessao:
+    escala_global = 0.948
+
+
+def test_retangulo_da_juce_leva_a_escala_global(monkeypatch):
+    monkeypatch.setattr(gui, "_janela_juce", lambda h: h == 1)
+    juce = gui.Controle(_Info(), _Sessao(), raiz=1)
+    assert juce.retangulo == (95, 190, 284, 246)
+    assert juce.centro_tela() == (189, 218)
+    nativo = gui.Controle(_Info(), _Sessao(), raiz=2)  # diálogo de arquivo do Windows: como veio
+    assert nativo.retangulo == (100, 200, 300, 260)
+    assert gui.Controle(_Info()).retangulo == (100, 200, 300, 260)  # fora de sessão
+
+
 def test_titulo_de_janela_casa_sem_acento():
     assert gui._titulo_casa(r"^MAW - Historico$", "MAW - Histórico")
     assert gui._titulo_casa(r"^MAW - Histórico$", "MAW - Historico")

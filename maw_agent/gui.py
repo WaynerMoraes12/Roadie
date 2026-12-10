@@ -238,6 +238,17 @@ DwmGetWindowAttribute = _decl(_dwm, "DwmGetWindowAttribute", ctypes.c_long, wt.H
                               wt.DWORD)
 GetCurrentThreadId = _decl(_k32, "GetCurrentThreadId", wt.DWORD)
 GetErrorMode = _decl(_k32, "GetErrorMode", wt.UINT)
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wt.DWORD)]
+
+
+MonitorFromPoint = _decl(_u32, "MonitorFromPoint", wt.HMONITOR, wt.POINT, wt.DWORD)
+GetMonitorInfoW = _decl(_u32, "GetMonitorInfoW", wt.BOOL, wt.HMONITOR, ctypes.POINTER(MONITORINFO))
+GetDpiForWindow = _decl(_u32, "GetDpiForWindow", wt.UINT, wt.HWND)
+GetDpiForSystem = _decl(_u32, "GetDpiForSystem", wt.UINT)
+MONITOR_DEFAULTTOPRIMARY = 1
 SetErrorMode = _decl(_k32, "SetErrorMode", wt.UINT, wt.UINT)
 
 WM_NULL, WM_CLOSE, WM_SETTEXT, WM_COMMAND, BM_CLICK = 0x0000, 0x0010, 0x000C, 0x0111, 0x00F5
@@ -547,6 +558,48 @@ def _janela_juce(hwnd: int) -> bool:
     return _classe(raiz).startswith("JUCE_")
 
 
+# Escala global da interface. Numa tela pequena para a escala do Windows (1920 x 1080 em 150%) a MAW encolhe a
+# interface inteira para a janela mínima caber na área de trabalho, e a UI Automation da JUCE continua dando os
+# retângulos sem essa escala: saem grandes demais por 1/escala, contados do canto (0, 0) da tela principal.
+JANELA_MINIMA_PONTOS = (1333.0, 660.0)  # a janela principal mais a borda, em pontos
+VARIAVEL_ESCALA_GLOBAL = "MAW_AGENTE_ESCALA_GLOBAL"
+
+
+def escala_global(largura_pontos: float, altura_pontos: float, pedida: float = 0.0) -> float:
+    """A escala global que a MAW usa numa área de trabalho deste tamanho (em pontos). `pedida` é a escala da
+    interface escolhida nas preferências (0 = a do sistema): só diminui para a janela caber, nunca passa dela."""
+    pedida = 1.0 if not pedida or pedida <= 0 else min(2.0, max(1.0, pedida))
+    if largura_pontos <= 16 or altura_pontos <= 16:
+        return pedida
+    cabe = min((largura_pontos - 16) / JANELA_MINIMA_PONTOS[0], (altura_pontos - 16) / JANELA_MINIMA_PONTOS[1])
+    return min(pedida, max(0.5, cabe))
+
+
+def escala_global_da_tela(hwnd: int = 0) -> float:
+    """escala_global da área de trabalho da tela principal, na escala do Windows (DPI) da janela `hwnd`.
+    MAW_AGENTE_ESCALA_GLOBAL fixa o valor (uma escala de interface escolhida nas preferências, por exemplo)."""
+    fixa = os.environ.get(VARIAVEL_ESCALA_GLOBAL)
+    if fixa:
+        try:
+            return float(fixa)
+        except ValueError:
+            pass
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    monitor = MonitorFromPoint(wt.POINT(0, 0), MONITOR_DEFAULTTOPRIMARY)
+    if not monitor or not GetMonitorInfoW(monitor, ctypes.byref(mi)):
+        return 1.0
+    dpi = (GetDpiForWindow(hwnd) if hwnd else 0) or GetDpiForSystem() or 96
+    s = dpi / 96.0
+    return escala_global((mi.rcWork.right - mi.rcWork.left) / s, (mi.rcWork.bottom - mi.rcWork.top) / s)
+
+
+def _escalar(ret: tuple[int, int, int, int], fator: float) -> tuple[int, int, int, int]:
+    if fator == 1.0:
+        return ret
+    return tuple(round(v * fator) for v in ret)  # type: ignore[return-value]
+
+
 def _com_modificadores(hwnd: int, vks: Sequence[int], acao: Callable[[], None], mensagens: int,
                        pid: int | None) -> None:
     """Liga Ctrl/Shift/Alt só no estado de teclado da thread da janela (AttachThreadInput +
@@ -793,9 +846,11 @@ TIPOS_BOTAO = ("Button", "CheckBox", "RadioButton", "MenuItem", "SplitButton", "
 class Controle:
     """Um elemento de UI Automation (botão, item de menu, slider, caixa de texto...)."""
 
-    def __init__(self, info: UIAElementInfo, sessao: "SessaoApp | None" = None):
+    def __init__(self, info: UIAElementInfo, sessao: "SessaoApp | None" = None, raiz: int | None = None):
         self.info = info
         self._sessao = sessao
+        self._raiz = raiz
+        self._juce: bool | None = None
 
     def __repr__(self) -> str:
         return f"Controle({self.tipo} {self.nome!r})"
@@ -814,9 +869,19 @@ class Controle:
 
     @property
     def retangulo(self) -> tuple[int, int, int, int]:
-        """(esquerda, topo, direita, base) em pixels físicos de tela."""
+        """(esquerda, topo, direita, base) em pixels físicos de tela, já com a escala global da interface quando o
+        elemento é de uma janela da JUCE (ver escala_global)."""
         r = self.info.rectangle
-        return r.left, r.top, r.right, r.bottom
+        return _escalar((r.left, r.top, r.right, r.bottom), self._fator())
+
+    def _fator(self) -> float:
+        if self._sessao is None:
+            return 1.0
+        if self._juce is None:
+            if self._raiz is None:
+                self._raiz = _raiz_do_elemento(self.info)
+            self._juce = bool(self._raiz) and _janela_juce(self._raiz)
+        return self._sessao.escala_global if self._juce else 1.0
 
     @property
     def wrapper(self) -> "JanelaSegura":
@@ -872,9 +937,10 @@ class Controle:
             self.invocar()
 
     def valor(self) -> bool | float | str:
-        """Toggle → bool; RangeValue → float; Value → str; senão o nome."""
+        """Toggle ligado/desligado → bool; RangeValue → float; Value → str; senão o nome. O estado indefinido do
+        Toggle (2) não conta: passa aos outros padrões."""
         p = _padrao(self.info, "Toggle")
-        if p is not None:
+        if p is not None and p.CurrentToggleState in (0, 1):
             return p.CurrentToggleState == 1
         p = _padrao(self.info, "RangeValue")
         if p is not None:
@@ -1645,6 +1711,13 @@ class SessaoApp:
         return self._proc.pid if self._proc else None
 
     @property
+    def escala_global(self) -> float:
+        """A escala global da interface (escala_global_da_tela), medida uma vez por sessão."""
+        if getattr(self, "_escala_global", None) is None:
+            self._escala_global = escala_global_da_tela(self.hwnd if self.viva() else 0)
+        return self._escala_global
+
+    @property
     def hwnd(self) -> int:
         """Janela principal (achada de novo se a antiga sumiu, ex.: a JUCE recriou a janela)."""
         if self._hwnd and IsWindow(self._hwnd) and _pid_de(self._hwnd) == self.pid:
@@ -1781,8 +1854,9 @@ class SessaoApp:
     def botoes(self, nome: str | re.Pattern | None = None, janela: str | int | None = None) -> list[Controle]:
         """Controles acionáveis (Button, CheckBox, MenuItem...) da janela; com `nome`, só os que casam."""
         self._exigir_viva()
-        infos = _descendentes(self._hwnd_de(janela), TIPOS_BOTAO)
-        return [Controle(i, self) for i in infos if nome is None or _casa(i.name, nome)]
+        h = self._hwnd_de(janela)
+        infos = _descendentes(h, TIPOS_BOTAO)
+        return [Controle(i, self, h) for i in infos if nome is None or _casa(i.name, nome)]
 
     def botao(self, nome: str | re.Pattern, janela: str | int | None = None, indice: int = 0) -> Controle:
         achados = self.botoes(nome, janela)
@@ -1794,8 +1868,9 @@ class SessaoApp:
     def controles(self, tipo: str | None = None, janela: str | int | None = None) -> list[Controle]:
         """Todos os elementos UIA da janela (ou só de um tipo: 'Slider', 'ComboBox', 'Edit'...)."""
         self._exigir_viva()
-        infos = _descendentes(self._hwnd_de(janela), None if tipo is None else (tipo,))
-        return [Controle(i, self) for i in infos]
+        h = self._hwnd_de(janela)
+        infos = _descendentes(h, None if tipo is None else (tipo,))
+        return [Controle(i, self, h) for i in infos]
 
     def _popups(self) -> list[int]:
         """Janelas de menu abertas (com itens MenuItem), de cima para baixo."""
@@ -2128,8 +2203,8 @@ class SessaoApp:
         for ident in ("1001", "1148"):
             for e in edits:
                 if e.automation_id == ident:
-                    return Controle(e, self)
-        return Controle(edits[0], self) if edits else None
+                    return Controle(e, self, dlg)
+        return Controle(edits[0], self, dlg) if edits else None
 
     # ---------- teclado e mouse
 
