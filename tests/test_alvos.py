@@ -421,3 +421,11 @@ def test_limpar_worktrees_tira_quem_nao_e_mais_alvo_com_o_build(mundo, tmp_path)
 
 def test_limpar_worktrees_sem_pasta_nao_faz_nada(tmp_path):
     assert alvos.limpar_worktrees(tmp_path / "espelho", ["main"], tmp_path / "nao-existe") == ([], [])
+
+
+def test_branch_de_validacao_de_ci_nao_e_alvo(mundo):
+    _na_branch(mundo, "validation/ci-x", ("Source/v.cpp", "v\n", "ci: valida"))
+    esp = _publicar(mundo, "main", "validation/ci-x")
+    nomes, avisos = _nomes_e_avisos(esp)
+    assert "validation-ci-x" not in nomes and "main" in nomes
+    assert any(x.startswith("origin/validation/ci-x:") and "não é alvo" in x for x in avisos)

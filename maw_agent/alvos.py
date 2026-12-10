@@ -220,6 +220,10 @@ def _ja_no_main(espelho: Path, commit: str, rotulo: str, avisos: list[str]) -> b
     return False
 
 
+# branches de validacao de CI (rodam no GitHub sobre um main antigo): nao sao codigo para testar a noite
+PREFIXOS_IGNORADOS = ("validation/",)
+
+
 def descobrir_alvos(espelho: Path, locais: list[dict]) -> tuple[list[Alvo], list[str]]:
     """Alvos: o origin/main, cada branch do origin e o HEAD de cada clone local que ele ainda não tem.
     Branch ancestral do main (mesclada) ou com todos os commits já no main (cherry-pick) fica de fora."""
@@ -230,6 +234,9 @@ def descobrir_alvos(espelho: Path, locais: list[dict]) -> tuple[list[Alvo], list
     for ref in git(["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"], espelho).splitlines():
         branch = ref.removeprefix("origin/")
         if branch in ("HEAD", "main", "origin") or not ref.startswith("origin/"):
+            continue
+        if branch.startswith(PREFIXOS_IGNORADOS):
+            avisos.append(f"{ref}: branch de validacao de CI; não é alvo")
             continue
         commit = git(["rev-parse", ref], espelho)
         if _e_ancestral(espelho, commit, main) or _ja_no_main(espelho, commit, ref, avisos):
